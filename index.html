@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Angkringan Kopi Pinggir Jalan 3D</title>
+<style>
+  :root { --bg:#fff; --fg:#222; --panel:rgba(255,255,255,.94); --line:#ccc; --acc:#8b5a2b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111; --fg:#eee; --panel:rgba(30,30,30,.94); --line:#555; --acc:#d8a066; } }
+  * { box-sizing:border-box; }
+  body { margin:0; overflow:hidden; font-family:system-ui,Arial,sans-serif; background:var(--bg); color:var(--fg); }
+  canvas { display:block; }
+  #ui { position:fixed; top:8px; left:8px; width:250px; max-height:calc(100vh - 16px); overflow:auto;
+        background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px; font-size:13px; }
+  #ui h3 { margin:10px 0 6px; font-size:13px; color:var(--acc); border-bottom:1px solid var(--line); padding-bottom:3px; }
+  #ui h3:first-child { margin-top:0; }
+  .row { display:flex; gap:4px; flex-wrap:wrap; margin-bottom:4px; align-items:center; }
+  button, select { font:inherit; padding:5px 8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); border-radius:6px; cursor:pointer; }
+  button:hover { border-color:var(--acc); }
+  select { width:100%; }
+  input[type=range] { width:100%; }
+  input[type=color] { width:100%; height:28px; padding:0; border:1px solid var(--line); background:none; }
+  #hint { position:fixed; bottom:8px; right:8px; font-size:12px; background:var(--panel); border:1px solid var(--line); padding:6px 10px; border-radius:8px; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <h3>Kamera</h3>
+  <div class="row"><button id="vFront">Tampak Depan</button><button id="vTop">Tampak Atas</button><button id="vReset">Reset</button></div>
+
+  <h3>Transformasi Benda</h3>
+  <select id="sel"></select>
+  <div class="row" style="margin-top:6px">Posisi:</div>
+  <div class="row">
+    <button data-a="px-">X −</button><button data-a="px+">X +</button>
+    <button data-a="py-">Y −</button><button data-a="py+">Y +</button>
+    <button data-a="pz-">Z −</button><button data-a="pz+">Z +</button>
+  </div>
+  <div class="row">Rotasi:</div>
+  <div class="row"><button data-a="ry-">⟲ Kiri</button><button data-a="ry+">⟳ Kanan</button></div>
+  <div class="row">Skala:</div>
+  <div class="row"><button data-a="s-">Kecilkan</button><button data-a="s+">Besarkan</button><button data-a="reset">Reset benda</button></div>
+
+  <h3>Pencahayaan</h3>
+  <label>Intensitas: <span id="iv">1.00</span></label>
+  <input type="range" id="inten" min="0" max="2" step="0.05" value="1">
+  <label>Warna cahaya</label>
+  <input type="color" id="col" value="#ffffff">
+  <div class="row" style="margin-top:6px"><button id="dn">🌙 Mode Malam</button></div>
+
+  <h3>Tekstur</h3>
+  <label>Upload foto anggota kelompok:</label>
+  <input type="file" id="foto" accept="image/*">
+</div>
+<div id="hint">Drag kiri: putar · Scroll: zoom · Drag kanan: geser kamera<br>Klik benda lalu drag untuk memindahkan di trotoar</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+// ====== SETUP DASAR ======
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.1, 200);
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+const HOME = { pos:new THREE.Vector3(8,5.5,12), target:new THREE.Vector3(0,1,0) };
+function setView(pos, target){ camera.position.copy(pos); controls.target.copy(target); camera.up.set(0,1,0); controls.update(); }
+setView(HOME.pos, HOME.target);
+
+// ====== CAHAYA ======
+const ambient = new THREE.AmbientLight(0xffffff, 0.6); scene.add(ambient);
+const sun = new THREE.DirectionalLight(0xffffff, 1);
+sun.position.set(8,14,10); sun.castShadow = true;
+sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera, { left:-15, right:15, top:15, bottom:-15 });
+scene.add(sun);
+
+// ====== HELPER ======
+const std = (c, o={}) => new THREE.MeshStandardMaterial(Object.assign({ color:c, roughness:.8 }, o));
+function box(w,h,d,mat,x=0,y=0,z=0){ const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat); m.position.set(x,y,z); return m; }
+function cyl(rt,rb,h,mat,x=0,y=0,z=0,seg=24){ const m=new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg),mat); m.position.set(x,y,z); return m; }
+function canvasTex(draw,w=512,h=256){ const c=document.createElement('canvas'); c.width=w; c.height=h; draw(c.getContext('2d'),w,h); return new THREE.CanvasTexture(c); }
+function repeat(t,x,y){ t.wrapS=t.wrapT=THREE.RepeatWrapping; t.repeat.set(x,y); return t; }
+
+// ====== LANTAI (TROTOAR), TEMBOK, JALAN ======
+const pavingTex = repeat(canvasTex((g,w,h)=>{ g.fillStyle='#a8a8a2'; g.fillRect(0,0,w,h); g.strokeStyle='#76766f'; g.lineWidth=3;
+  for(let i=0;i<4;i++)for(let j=0;j<4;j++){ g.fillStyle=(i+j)%2?'#b3b3ac':'#9d9d97'; g.fillRect(i*64,j*64,64,64); g.strokeRect(i*64,j*64,64,64);} },256,256),6,4);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(12,8), std(0xffffff,{map:pavingTex}));
+floor.rotation.x=-Math.PI/2; floor.receiveShadow=true; scene.add(floor);
+
+const brickTex = repeat(canvasTex((g,w,h)=>{ g.fillStyle='#8d4a35'; g.fillRect(0,0,w,h); g.strokeStyle='#d9c7b0'; g.lineWidth=3;
+  for(let r=0;r<8;r++){ g.strokeRect(0,r*32,w,32); for(let c=0;c<4;c++){ const o=(r%2)*32; g.strokeRect(c*64+o,r*32,64,32);} } },256,256),4,1.5);
+const wallBack = box(12,3.5,.3,std(0xffffff,{map:brickTex}),0,1.75,-4.15);
+const wallL = box(.3,1.3,8,std(0xb08968),-6.15,.65,0);
+const wallR = box(.3,1.3,8,std(0xb08968),6.15,.65,0);
+const curb = box(12.6,.2,.3,std(0xcfcfcf),0,.1,4.15);
+[wallBack,wallL,wallR,curb].forEach(w=>{ w.castShadow=w.receiveShadow=true; scene.add(w); });
+
+const road = new THREE.Mesh(new THREE.PlaneGeometry(60,6), std(0x2b2b2b));
+road.rotation.x=-Math.PI/2; road.position.set(0,0.01,7.5); road.receiveShadow=true; scene.add(road);
+for(let i=-24;i<=24;i+=4){ const l=new THREE.Mesh(new THREE.PlaneGeometry(2,.2), new THREE.MeshBasicMaterial({color:0xffffff})); l.rotation.x=-Math.PI/2; l.position.set(i,0.02,7.5); scene.add(l); }
+const grass = new THREE.Mesh(new THREE.PlaneGeometry(80,80), std(0x4a7c3a));
+grass.rotation.x=-Math.PI/2; grass.position.y=-0.02; grass.receiveShadow=true; scene.add(grass);
+
+// ====== BENDA-BENDA (bisa ditransformasi) ======
+const items = []; let lampLight;
+function addItem(name, g, x, y, z, ry=0){
+  g.position.set(x,y,z); g.rotation.y=ry;
+  g.userData = { name, home:{ p:g.position.clone(), r:g.rotation.y } };
+  g.traverse(m=>{ if(m.isMesh){ m.castShadow=m.receiveShadow=true; m.userData.root=g; } });
+  scene.add(g); items.push(g);
+}
+const wood=std(0x8a5a2b), darkWood=std(0x4a2c14), metal=std(0x9aa0a6,{metalness:.7,roughness:.35}), black=std(0x222222);
+
+// 1. Gerobak angkringan (badan, roda, tiang, atap terpal, gagang, display)
+{ const g=new THREE.Group();
+  g.add(box(2.4,.9,1.1,wood,0,.85,0));                       // badan
+  g.add(box(2.5,.07,1.2,std(0xd9b38c),0,1.33,0));             // meja atas
+  [-1.25,1.25].forEach(x=>{                                   // roda
+    const w=cyl(.4,.4,.08,black,x,.4,0); w.rotation.z=Math.PI/2; g.add(w);
+    const h=cyl(.1,.1,.12,metal,x,.4,0); h.rotation.z=Math.PI/2; g.add(h); });
+  g.add(box(.08,.08,1.2,darkWood,-1.1,.9,-1.1)); g.add(box(.08,.08,1.2,darkWood,1.1,.9,-1.1)); // gagang belakang
+  [[-1.15,-.5],[1.15,-.5],[-1.15,.5],[1.15,.5]].forEach(p=>g.add(cyl(.04,.04,1.6,darkWood,p[0],2.1,p[1],10))); // tiang
+  const tarp=box(3,.06,1.7,std(0x1f5fa8,{side:THREE.DoubleSide}),0,2.95,0); tarp.rotation.x=.12; g.add(tarp);   // terpal
+  g.add(box(1.2,.4,.5,std(0xcfe8ff,{transparent:true,opacity:.45}),.5,1.57,-.2));                                 // etalase kaca
+  [[-.5,.1],[-.3,.3],[-.7,.3],[-.1,.1]].forEach(p=>g.add(cyl(.07,.06,.14,std(0xeeeeee),p[0],1.44,p[1],12)));      // gelas
+  addItem('Gerobak Angkringan', g, -1.5,0,-2.3); }
+
+// 2. Ketel / teko di atas gerobak
+{ const g=new THREE.Group(); g.add(cyl(.22,.28,.4,metal,0,.2,0)); g.add(cyl(.1,.2,.1,metal,0,.45,0));
+  const sp=cyl(.04,.06,.3,metal,.3,.35,0); sp.rotation.z=-.9; g.add(sp);
+  const hd=new THREE.Mesh(new THREE.TorusGeometry(.2,.025,8,16,Math.PI),black); hd.position.set(0,.45,0); g.add(hd);
+  addItem('Ketel Teko', g, -2.2,1.37,-2.2); }
+
+// 3. Lampu bohlam gantung di atap gerobak (membawa PointLight)
+{ const g=new THREE.Group(); g.add(cyl(.015,.015,.5,black,0,-.25,0,8));
+  const shade=new THREE.Mesh(new THREE.ConeGeometry(.25,.2,20,1,true), std(0xffcc66,{side:THREE.DoubleSide,emissive:0x553300})); shade.position.y=-.55; g.add(shade);
+  g.add(new THREE.Mesh(new THREE.SphereGeometry(.09,16,16), new THREE.MeshBasicMaterial({color:0xfff2c0})).translateY(-.6));
+  lampLight=new THREE.PointLight(0xffffff,.3,14); lampLight.position.y=-.6; lampLight.castShadow=true; g.add(lampLight);
+  addItem('Lampu Gantung', g, -1.5,2.9,-1.8); }
+
+// 4 & 5. Bangku panjang
+function bangku(){ const g=new THREE.Group();
+  g.add(box(2.2,.07,.45,wood,0,.5,0));
+  [[-.95,-.15],[.95,-.15],[-.95,.15],[.95,.15]].forEach(p=>g.add(box(.07,.5,.07,darkWood,p[0],.25,p[1]))); return g; }
+addItem('Bangku Panjang 1', bangku(), -1.5,0,-.7);
+addItem('Bangku Panjang 2', bangku(), 2.8,0,-1.8, Math.PI/2);
+
+// 6 & 7. Dingklik (bangku kecil)
+function dingklik(){ const g=new THREE.Group(); g.add(cyl(.22,.22,.06,std(0xc89b66),0,.4,0));
+  for(let i=0;i<3;i++){ const a=i*2.094; g.add(cyl(.03,.03,.4,darkWood,Math.cos(a)*.15,.2,Math.sin(a)*.15,8)); } return g; }
+addItem('Dingklik 1', dingklik(), 1.2,0,.6);
+addItem('Dingklik 2', dingklik(), .2,0,1.4);
+
+// 8. Spanduk (tekstur canvas) di depan atap gerobak
+{ const t=canvasTex((g,w,h)=>{ g.fillStyle='#b3261e'; g.fillRect(0,0,w,h); g.strokeStyle='#ffd966'; g.lineWidth=8; g.strokeRect(8,8,w-16,h-16);
+    g.fillStyle='#ffd966'; g.font='bold 62px Arial'; g.textAlign='center'; g.fillText('WAROENG KOPI',w/2,115); g.font='bold 40px Arial'; g.fillText('BARUDAK WALUH ☕',w/2,180); });
+  const g=new THREE.Group(); g.add(new THREE.Mesh(new THREE.PlaneGeometry(2.4,.65), new THREE.MeshStandardMaterial({map:t,side:THREE.DoubleSide})));
+  addItem('Spanduk', g, -1.5,2.55,-1.62); }
+
+// 9. Bingkai foto anggota kelompok (TEKSTUR FOTO) di tembok
+const photoMat = new THREE.MeshStandardMaterial({
+  map: new THREE.TextureLoader().load('foto1.png')
+});
+{ const g=new THREE.Group(); g.add(box(1.6,1.6,.08,darkWood,0,0,0));
+  const p=new THREE.Mesh(new THREE.PlaneGeometry(1.4,1.4), photoMat); p.position.z=.05; g.add(p);
+  addItem('Foto Anggota', g, 3,2,-3.95); }
+
+// 10. Tanaman pot
+{ const g=new THREE.Group(); g.add(cyl(.35,.25,.5,std(0xb5532f),0,.25,0));
+  const leaf=std(0x2f7d32); const s=new THREE.Mesh(new THREE.SphereGeometry(.5,16,16),leaf); s.position.y=.95; g.add(s);
+  const s2=new THREE.Mesh(new THREE.SphereGeometry(.3,16,16),leaf); s2.position.set(.3,1.3,.1); g.add(s2);
+  addItem('Tanaman', g, 5,0,-3.3); }
+
+// 11. Lampu jalan
+{ const g=new THREE.Group(); g.add(cyl(.06,.08,3.5,metal,0,1.75,0,10));
+  const arm=box(.8,.06,.06,metal,.35,3.5,0); g.add(arm);
+  g.add(new THREE.Mesh(new THREE.SphereGeometry(.15,16,16), new THREE.MeshBasicMaterial({color:0xfff2c0})).translateX(.75).translateY(3.45));
+  addItem('Lampu Jalan', g, -5,0,3.5); }
+
+// ====== TEKSTUR FOTO DARI FILE ======
+document.getElementById('foto').addEventListener('change', e=>{
+  const f=e.target.files[0]; if(!f) return;
+  new THREE.TextureLoader().load(URL.createObjectURL(f), tex=>{ photoMat.map=tex; photoMat.needsUpdate=true; });
+});
+
+// ====== PILIH & TRANSFORMASI ======
+const sel=document.getElementById('sel'); let current=items[0];
+items.forEach((it,i)=>{ const o=document.createElement('option'); o.value=i; o.textContent=it.userData.name; sel.appendChild(o); });
+sel.onchange=()=>{ current=items[sel.value]; };
+const helper=new THREE.BoxHelper(current,0xffff00); scene.add(helper);
+function choose(it){ current=it; sel.value=items.indexOf(it); }
+
+document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>{
+  const a=b.dataset.a, st=.25, c=current;
+  if(a==='px-')c.position.x-=st; if(a==='px+')c.position.x+=st;
+  if(a==='py-')c.position.y-=st; if(a==='py+')c.position.y+=st;
+  if(a==='pz-')c.position.z-=st; if(a==='pz+')c.position.z+=st;
+  if(a==='ry-')c.rotation.y+=Math.PI/12; if(a==='ry+')c.rotation.y-=Math.PI/12;
+  if(a==='s+')c.scale.multiplyScalar(1.1); if(a==='s-')c.scale.multiplyScalar(1/1.1);
+  if(a==='reset'){ c.position.copy(c.userData.home.p); c.rotation.y=c.userData.home.r; c.scale.set(1,1,1); }
+});
+
+// Klik + drag benda dengan mouse (bidang horizontal)
+const ray=new THREE.Raycaster(), mouse=new THREE.Vector2(), plane=new THREE.Plane(new THREE.Vector3(0,1,0),0);
+let dragging=false, offset=new THREE.Vector3();
+function setMouse(e){ mouse.x=e.clientX/innerWidth*2-1; mouse.y=-(e.clientY/innerHeight)*2+1; ray.setFromCamera(mouse,camera); }
+renderer.domElement.addEventListener('pointerdown',e=>{
+  setMouse(e); const hit=ray.intersectObjects(items,true)[0];
+  if(hit && hit.object.userData.root){ choose(hit.object.userData.root); dragging=true; controls.enabled=false;
+    plane.constant=-current.position.y; const p=new THREE.Vector3(); ray.ray.intersectPlane(plane,p); offset.copy(current.position).sub(p); }
+});
+renderer.domElement.addEventListener('pointermove',e=>{
+  if(!dragging) return; setMouse(e); const p=new THREE.Vector3();
+  if(ray.ray.intersectPlane(plane,p)){ current.position.x=p.x+offset.x; current.position.z=p.z+offset.z; }
+});
+addEventListener('pointerup',()=>{ dragging=false; controls.enabled=true; });
+
+// ====== KAMERA TETAP ======
+document.getElementById('vFront').onclick=()=>setView(new THREE.Vector3(0,3,14), new THREE.Vector3(0,1.3,0));
+document.getElementById('vTop').onclick=()=>setView(new THREE.Vector3(0,20,0.01), new THREE.Vector3(0,0,1));
+document.getElementById('vReset').onclick=()=>setView(HOME.pos, HOME.target);
+
+// ====== PENCAHAYAAN & MODE SIANG/MALAM ======
+let night=false;
+const inten=document.getElementById('inten'), col=document.getElementById('col'), dn=document.getElementById('dn');
+function applyLight(){
+  const k=parseFloat(inten.value); document.getElementById('iv').textContent=k.toFixed(2);
+  const c=new THREE.Color(col.value); sun.color.copy(c); lampLight.color.copy(c);
+  if(!night){ ambient.intensity=.6*k; sun.intensity=1*k; lampLight.intensity=.3*k; ambient.color.set(0xffffff); scene.background=new THREE.Color(0x87ceeb); }
+  else{ ambient.intensity=.15*k; sun.intensity=.12*k; lampLight.intensity=1.8*k; ambient.color.set(0x6670aa); scene.background=new THREE.Color(0x0b1026); }
+}
+inten.oninput=applyLight; col.oninput=applyLight;
+dn.onclick=()=>{ night=!night; dn.textContent=night?'☀️ Mode Siang':'🌙 Mode Malam'; applyLight(); };
+applyLight();
+
+// ====== LOOP ======
+addEventListener('resize',()=>{ camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth,innerHeight); });
+(function loop(){ requestAnimationFrame(loop); controls.update(); helper.setFromObject(current); renderer.render(scene,camera); })();
+</script>
+</body>
+</html>
